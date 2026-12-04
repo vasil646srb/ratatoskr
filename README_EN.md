@@ -35,6 +35,7 @@ apps → VPN (TUN) → tun2proxy ─SOCKS5→ tcp_node ══ Yggdrasil ══ t
 | **Client** | all device traffic through the VPN; TCP, UDP (QUIC, calls, games) over udpgw, IPv4 and IPv6 |
 | **Exit server** | port **27080**, closed by default: only devices with a key; can be made public after a warning about the risks. The server's LAN, loopback and Yggdrasil itself are closed through the exit |
 | **Access keys** | a key (1–365 days) binds to the first device that uses it; renew, unbind, delete; the client shows how long its key is still valid; access requests (with a message to the owner) from devices without a key — approve or deny |
+| **Password access** | the owner turns on a password (`yggproxy access password on [DAYS]`, a button in the window and the app): 8 random characters with a capital, a lower-case letter, a digit and a symbol. A device types it in the key field and gets its own key (1–365 days) bound to its address at once, without the owner's approval. Guessing is limited: 5 different wrong tries per address and 30 in total per 15 minutes; past that the password is not accepted for a while. Keys already issued stay when the password is changed or turned off — delete them in the key list |
 | **Quick connect** | QR code or a `yggproxy://c?a=ADDRESS&k=KEY` link (the system camera opens it too), or the address and key typed in |
 | **Yggdrasil and ALFIS sites** | `200::/7` addresses (and `300::/8` subnets) and ALFIS names (`.ygg`, `.anon`, `.btn`, `.conf`, `.index`, `.merch`, `.mirror`, `.mob`, `.screen`, `.srv`) go through the device's own node, next to the internet through the exit; a "Yggdrasil only" mode runs the VPN without an exit server. TCP only: sites, SSH, chats |
 | **CKR tunnel** | a VPN mode where all IP traffic (UDP, games, calls, ping) goes to the exit as packets addressed to its Yggdrasil key — crypto-key routing, compatible with [Yggdrasil-ng](https://github.com/Revertron/Yggdrasil-ng); a Linux exit serves it with NAT, access by the same keys |
@@ -84,6 +85,7 @@ chmod +x yggproxy
 sudo ./yggproxy install             # systemd service, yggproxy group for control without sudo
 yggproxy server on                  # share the internet connection
 yggproxy access new Phone 30        # a 30-day key: QR code and link for one device
+yggproxy access password on 14      # password access: a device types it and gets a 14-day key
 yggproxy access                     # keys and access requests
 yggproxy access approve ADDR 30     # approve a device's request
 yggproxy servers                    # servers from trackers, with ping

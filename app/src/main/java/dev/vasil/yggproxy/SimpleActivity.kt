@@ -235,7 +235,7 @@ class SimpleActivity : Activity() {
             setTextColor(Color.DKGRAY)
         })
         val etAddr = android.widget.EditText(this).apply { hint = tr("адрес сервера 200:… или ссылка"); textSize = 14f }
-        val etKey = android.widget.EditText(this).apply { hint = tr("ключ доступа"); textSize = 14f }
+        val etKey = android.widget.EditText(this).apply { hint = tr("ключ или пароль доступа"); textSize = 14f }
         box.addView(etAddr); box.addView(etKey)
         android.app.AlertDialog.Builder(this).setTitle(tr("Ключ доступа")).setView(box)
             .setPositiveButton(tr("Сохранить")) { _, _ -> saveKey(etAddr.text.toString(), etKey.text.toString()) }
@@ -282,7 +282,7 @@ class SimpleActivity : Activity() {
 
     private fun saveKey(text: String, typedKey: String) {
         val server = Ygg.serverFromText(text) ?: run { toast(tr("Это не адрес сервера Ratatoskr")); return }
-        val key = Ygg.keyFromText(text) ?: Ygg.normKey(typedKey).takeIf { it.isNotEmpty() }
+        val key = Ygg.keyFromText(text) ?: Ygg.typedKey(typedKey).takeIf { it.isNotEmpty() }
         if (key == null) { toast(tr("Нет ключа: попросите у владельца QR-код или ключ")); return }
         prefs.setKey(server, key)
         prefs.addServer(server)
