@@ -121,6 +121,13 @@ object Ygg {
     /** Keys are typed by hand: case, spaces and dashes don't matter. */
     fun normKey(s: String) = s.filter { it.isLetterOrDigit() && it.code < 128 }.lowercase()
 
+    /**
+     * What is sent as the key: as typed, without spaces (the key store splits on them). The exit
+     * normalises keys itself but compares the access password exactly, so capitals and symbols
+     * must stay.
+     */
+    fun typedKey(s: String) = s.filter { !it.isISOControl() && !it.isWhitespace() }.take(100)
+
     /** The access key in a `yggproxy://c?a=…&k=KEY` link, if any. */
     fun keyFromText(text: String): String? {
         val t = text.trim()

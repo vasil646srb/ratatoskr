@@ -151,11 +151,11 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.add_text).desired_width(330.0).hint_text("адрес сервера 200:… или ссылка yggproxy://c?a=…&k=…"));
-            ui.add(egui::TextEdit::singleline(&mut self.key_text).desired_width(170.0).hint_text("ключ доступа"));
+            ui.add(egui::TextEdit::singleline(&mut self.key_text).desired_width(170.0).hint_text("ключ или пароль доступа"));
             if ui.button("Добавить").clicked() {
                 match config::parse_server(&self.add_text) {
                     Some(a) => {
-                        let key = config::link_key(&self.add_text).unwrap_or_else(|| crate::access::norm_secret(&self.key_text));
+                        let key = config::link_key(&self.add_text).unwrap_or_else(|| crate::access::typed_secret(&self.key_text));
                         let c = self.cfg.as_mut().unwrap();
                         if !c.client.servers.contains(&a.to_string()) {
                             c.client.servers.push(a.to_string());
@@ -573,6 +573,35 @@ impl App {
                     self.public_dialog = Some(false);
                 }
             });
+        }
+        ui.add_space(4.0);
+        // Password: a device that types it gets its own key at once, without the owner's approval.
+        match acc["password"]["secret"].as_str() {
+            Some(p) => {
+                ui.horizontal(|ui| {
+                    ui.label("Пароль доступа:");
+                    ui.monospace(p);
+                    if ui.small_button("Копировать").clicked() {
+                        ui.ctx().copy_text(p.to_string());
+                    }
+                    if ui.small_button("Сменить").clicked() {
+                        self.access_op(json!({"cmd": "access", "op": "password", "on": true, "days": self.new_days}), "Пароль изменён".into());
+                    }
+                    if ui.small_button("Выключить").clicked() {
+                        self.access_op(json!({"cmd": "access", "op": "password", "on": false}), "Пароль выключен".into());
+                    }
+                });
+                ui.label(format!("Устройство, введшее пароль, получает ключ на {} дн.; уже получили: {}. «Сменить» берёт срок из поля ниже.",
+                    acc["password"]["days"], acc["password"]["used"]));
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.label("Вход по паролю выключен.");
+                    if ui.small_button("Включить пароль").clicked() {
+                        self.access_op(json!({"cmd": "access", "op": "password", "on": true, "days": self.new_days}), "Пароль включён".into());
+                    }
+                });
+            }
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {

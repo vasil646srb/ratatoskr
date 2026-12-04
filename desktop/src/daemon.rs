@@ -1466,7 +1466,7 @@ fn access_summary() -> Value {
     let a = crate::access::Access::load(&config::access_path());
     let t = crate::access::now();
     json!({"public": a.public, "keys": a.keys.len(), "active": a.keys.iter().filter(|k| k.addr.is_some() && k.expires > t).count(),
-           "requests": a.requests.len()})
+           "requests": a.requests.len(), "password": a.password.is_some()})
 }
 
 /// A client's name for the owner: its key's name and device, or its request's device name.
@@ -1520,7 +1520,8 @@ fn chat_cmd(req: &Value, st: &Shared) -> Value {
     }
 }
 
-/// `{"cmd":"access","op":…}`: list (default), new, approve, renew, unbind, revoke, deny, public.
+/// `{"cmd":"access","op":…}`: list (default), new, approve, renew, unbind, revoke, deny, public,
+/// password (`on`: true = a new password for keys of `days` days, false = off).
 fn access_cmd(req: &Value, st: &Shared, cfg: &Config) -> Value {
     use crate::access::{self, Access};
     let path = config::access_path();
@@ -1549,6 +1550,11 @@ fn access_cmd(req: &Value, st: &Shared, cfg: &Config) -> Value {
             Some(ad) => Access::update(&path, |a| a.forget_denied(ad)).map(|_| ()).map_err(|e| e.to_string()),
             None => Err("нужен адрес Yggdrasil".into()),
         },
+        "password" => if req["on"].as_bool().unwrap_or(false) {
+            Access::update(&path, |a| { a.set_password(days, t); }).map_err(|e| e.to_string())
+        } else {
+            Access::update(&path, |a| { a.clear_password(); }).map_err(|e| e.to_string())
+        },
         "public" => {
             let on = req["on"].as_bool().unwrap_or(false);
             Access::update(&path, |a| a.set_public(on, req["accept_risk"].as_bool().unwrap_or(false), t))
@@ -1568,6 +1574,7 @@ fn access_cmd(req: &Value, st: &Shared, cfg: &Config) -> Value {
         "revoke" => Some(format!("ключ {} удалён", s("id"))),
         "deny" => Some(format!("запрос {} отклонён — устройство узнает об этом", s("addr"))),
         "forget" => Some(format!("{} снова может запросить доступ", s("addr"))),
+        "password" => Some(if req["on"].as_bool() == Some(true) { format!("пароль доступа включён (новое устройство получает ключ на {days} дн.)") } else { "пароль доступа выключен".into() }),
         "public" => Some(if req["on"].as_bool() == Some(true) { "сервер стал ПУБЛИЧНЫМ: риск принят".into() } else { "сервер снова закрыт".into() }),
         _ => None,
     };
@@ -1584,7 +1591,7 @@ fn access_cmd(req: &Value, st: &Shared, cfg: &Config) -> Value {
         v["active"] = json!(k.expires > t);
         v
     }).collect();
-    json!({"public": a.public, "public_accepted": a.public_accepted, "keys": keys, "requests": a.requests, "denied": a.denied,
+    json!({"public": a.public, "public_accepted": a.public_accepted, "password": a.password, "keys": keys, "requests": a.requests, "denied": a.denied,
            "now": t, "server": server, "risk": access::PUBLIC_RISK_RU})
 }
 

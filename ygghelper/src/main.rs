@@ -30,7 +30,8 @@
 //!     `ACCESS request ADDR` when a key is used or access is asked for.
 //!
 //! `ygghelper access FILE list | new NAME DAYS | approve ADDR DAYS [NAME] | renew ID [DAYS] |
-//!     unbind ID | revoke ID | deny ADDR | forget ADDR | public on --accept-risk | public off`
+//!     unbind ID | revoke ID | deny ADDR | forget ADDR | password on [DAYS] | password off |
+//!     public on --accept-risk | public off`
 //!     Manage FILE (the Android app); prints the whole file as JSON (or `ERROR ...`).
 //!
 //! Status lines on stdout, for the app: `STAT tun tx=N rx=N`,
@@ -72,7 +73,7 @@ const USAGE: &str = "usage:
                    [--ckr] [--peer URI]... [--server-name NAME]
   ygghelper chat ACCESS_FILE list [SEEN_MS]|history ADDR [SINCE_MS]|send ADDR TEXT
   ygghelper access FILE list|new NAME DAYS|approve ADDR DAYS [NAME]|renew ID [DAYS]|unbind ID|
-                        revoke ID|deny ADDR|public on --accept-risk|public off
+                        revoke ID|deny ADDR|password on [DAYS]|password off|public on --accept-risk|public off
   ygghelper tun --ctl PATH --socks ADDR [--udpgw ADDR] [--mtu N] [--ipv6] [-v LEVEL]
                 [--ygg-socks ADDR [--alfis IP,IP] [--no-exit]]";
 
@@ -309,11 +310,13 @@ struct Policy {
 struct Gate {
     path: std::path::PathBuf,
     cur: std::sync::Mutex<(access::Access, Option<std::time::SystemTime>)>,
+    /// Limits guessing of the access password.
+    lim: std::sync::Mutex<access::Limiter>,
 }
 
 impl Gate {
     fn new(path: std::path::PathBuf) -> Gate {
-        let g = Gate { path, cur: Default::default() };
+        let g = Gate { path, cur: Default::default(), lim: Default::default() };
         g.reload();
         g
     }
@@ -339,7 +342,17 @@ impl Gate {
 
     /// Bind a key or record a request (written to the file); also when the access ends.
     async fn check(self: &Arc<Self>, addr: String, user: String, secret: String, record: bool) -> (access::Auth, u64) {
+        // With a password on, a secret from a device without access may be a guess: few tries.
+        let guess = !secret.trim().is_empty() && {
+            let c = self.cur.lock().unwrap();
+            c.0.password.is_some() && !c.0.granted(&addr, access::now())
+        };
+        if guess && !self.lim.lock().unwrap().allow(&addr, secret.trim(), access::now()) {
+            log::warn!("access: too many wrong keys from {addr}");
+            return (access::Auth::BadKey, 0);
+        }
         let g = self.clone();
+        let (a2, s2) = (addr.clone(), secret.trim().to_string());
         let r = tokio::task::spawn_blocking(move || {
             let mut changed = false;
             let res = access::Access::update(&g.path, |a| {
@@ -356,6 +369,9 @@ impl Gate {
                             _ => out(&format!("ACCESS request {addr}")),
                         }
                         g.reload_now();
+                    }
+                    if guess && r == access::Auth::BadKey {
+                        g.lim.lock().unwrap().fail(&a2, &s2, access::now());
                     }
                     (r, exp)
                 }
@@ -522,6 +538,15 @@ fn access_cli(args: &[String]) -> Result<String, String> {
             let ad = addr(a(2))?;
             Access::update(&path, |x| x.forget_denied(&ad)).map_err(|e| e.to_string()).map(|_| ())
         }
+        "password" => match a(2) {
+            // `password on [DAYS]`: a new password (also changes the old one); the file holds it.
+            Some("on") => {
+                let d = match a(3) { Some(_) => days(a(3))?, None => 30 };
+                Access::update(&path, |x| { x.set_password(d, t); }).map_err(|e| e.to_string())
+            }
+            Some("off") => Access::update(&path, |x| { x.clear_password(); }).map_err(|e| e.to_string()),
+            _ => Err("password on [DAYS]|off".into()),
+        },
         "public" => {
             let on = match a(2) { Some("on") => true, Some("off") => false, _ => return Err("public on|off".into()) };
             let accept = args.iter().any(|x| x == "--accept-risk");
@@ -1079,4 +1104,41 @@ fn tun_main(rt: &tokio::runtime::Runtime, o: Opts) -> Result<(), String> {
     let r = rt.block_on(tun2proxy::general_run_async(args, o.mtu, false, token));
     out("STATE tun stopped");
     r.map(|_| ()).map_err(|e| format!("tun2proxy: {e}"))
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    /// Password enrollment through the exit's own entry point: a right password binds the device,
+    /// wrong ones are counted and, past the limit, even the right one is refused for a while.
+    #[tokio::test]
+    async fn password_through_the_gate() {
+        let path = std::env::temp_dir().join(format!("ygghelper-gate-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pw = access::Access::update(&path, |a| a.set_password(7, access::now())).unwrap();
+        let g = Arc::new(Gate::new(path.clone()));
+        let (a, b) = ("200:1111::1".to_string(), "200:2222::2".to_string());
+        // A device with a wrong password: refused, nothing recorded, the same guess is not counted twice.
+        for _ in 0..3 {
+            assert_eq!(g.check(a.clone(), "phone".into(), "Wrong-pw1".into(), false).await.0, access::Auth::BadKey);
+        }
+        assert!(!g.granted(&a));
+        // Another device gets in with the right one; the key is bound to it, 7 days.
+        let (r, exp) = g.check(b.clone(), "tablet".into(), pw.clone(), false).await;
+        assert_eq!(r, access::Auth::Ok);
+        assert!(exp > access::now() + 6 * 86400 && exp <= access::now() + 7 * 86400);
+        assert!(g.granted(&b) && !g.granted(&a));
+        let saved = access::Access::load(&path);
+        assert_eq!((saved.keys.len(), saved.keys[0].addr.as_deref(), saved.password.as_ref().map(|p| p.used)), (1, Some(b.as_str()), Some(1)));
+        // Guessing from one address: after PER_ADDR different wrong secrets the right one is refused too.
+        for i in 0..access::Limiter::PER_ADDR {
+            g.check(a.clone(), "phone".into(), format!("guess{i}"), false).await;
+        }
+        assert_eq!(g.check(a.clone(), "phone".into(), pw, false).await.0, access::Auth::BadKey);
+        assert!(!g.granted(&a));
+        // A device that already has access is not affected.
+        assert_eq!(g.check(b, "tablet".into(), "whatever".into(), false).await.0, access::Auth::Ok);
+        let _ = std::fs::remove_file(&path);
+    }
 }

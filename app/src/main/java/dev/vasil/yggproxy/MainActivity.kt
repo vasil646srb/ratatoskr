@@ -325,7 +325,7 @@ class MainActivity : Activity() {
         addView(bigButton(tr("Сканировать QR сервера")) { scanQr() })
         etServer = edit(tr("адрес сервера 200:…"), "")
         addView(etServer)
-        etKey = edit(tr("ключ доступа (от владельца сервера)"), "")
+        etKey = edit(tr("ключ или пароль доступа (от владельца сервера)"), "")
         addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(etKey, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -689,7 +689,7 @@ class MainActivity : Activity() {
     private fun addServerFromInput() {
         val s = Ygg.serverFromText(etServer.text.toString())
         if (s == null) { toast(tr("Адрес сервера: IPv6 из 200::/7, например 200:…")); return }
-        val key = Ygg.keyFromText(etServer.text.toString()) ?: Ygg.normKey(etKey.text.toString()).takeIf { it.isNotEmpty() }
+        val key = Ygg.keyFromText(etServer.text.toString()) ?: Ygg.typedKey(etKey.text.toString()).takeIf { it.isNotEmpty() }
         if (key != null) prefs.setKey(s, key)
         prefs.setServerPeers(s, Ygg.peersFromText(etServer.text.toString()))
         etKey.setText("")
@@ -768,7 +768,7 @@ class MainActivity : Activity() {
                     val e = edit(tr("ключ от владельца сервера"), prefs.keyFor(addr) ?: "")
                     AlertDialog.Builder(this).setTitle(tr("Ключ доступа")).setView(e)
                         .setPositiveButton(tr("Сохранить")) { _, _ ->
-                            prefs.setKey(addr, Ygg.normKey(e.text.toString()))
+                            prefs.setKey(addr, Ygg.typedKey(e.text.toString()))
                             serversSig = null; refreshNow(); toast(tr("Ключ сохранён"))
                         }
                         .setNegativeButton(tr("Отмена"), null).show()
@@ -983,6 +983,17 @@ class MainActivity : Activity() {
         accessBox.removeAllViews()
         accessBox.addView(if (public) smallButton(tr("Закрыть сервер (только по ключам)")) { accessOp(tr("Сервер закрыт"), "public", "off") }
             else smallButton(tr("Сделать публичным…")) { publicDialog() })
+        // Password: a device that types it gets its own key at once, without the owner's approval.
+        val pw = a.optJSONObject("password")
+        if (pw == null) {
+            val d = etKeyDays.text.toString().toIntOrNull()?.takeIf { it in 1..365 } ?: 30
+            accessBox.addView(smallButton(tr("Включить вход по паролю")) { accessOp(tr("Пароль включён"), "password", "on", d.toString()) })
+        } else {
+            accessBox.addView(mono(tr("Пароль доступа: %1\$s\n    ключ на %2\$s дн.; получили: %3\$s", pw.optString("secret"), pw.optInt("days"), pw.optInt("used"))))
+            accessBox.addView(smallButton(tr("Копировать пароль")) { copy(pw.optString("secret")) })
+            accessBox.addView(smallButton(tr("Сменить пароль")) { accessOp(tr("Пароль изменён"), "password", "on", pw.optInt("days").coerceIn(1, 365).toString()) })
+            accessBox.addView(smallButton(tr("Выключить пароль")) { accessOp(tr("Пароль выключен"), "password", "off") })
+        }
         val keys = keyList()
         accessBox.addView(h2(tr("Ключи (%1\$s)", keys.size)))
         if (keys.isEmpty()) accessBox.addView(note(tr("Ключей пока нет.")))

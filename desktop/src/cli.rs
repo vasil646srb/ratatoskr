@@ -24,6 +24,9 @@ pub const USAGE: &str = "yggproxy — интернет через Yggdrasil (с�
   yggproxy access renew ID ДНЕЙ  продлить ключ
   yggproxy access unbind ID    отвязать ключ от устройства (для переустановки)
   yggproxy access revoke ID    удалить ключ (доступ сразу закрыт)
+  yggproxy access password       пароль доступа: показать (или сообщить, что выключен)
+  yggproxy access password on [ДНЕЙ]  включить / сменить: 8 случайных символов; устройство, которое его введёт, получит свой ключ (по умолчанию на 30 дней)
+  yggproxy access password off   выключить пароль (выданные по нему ключи остаются)
   yggproxy access public on|off  сделать сервер публичным (после предупреждения) или закрыть
   yggproxy clients             подключённые клиенты и их трафик
   yggproxy chat                чат с клиентами: в терминале — список разговоров, номер, ответ
@@ -156,7 +159,8 @@ fn status() -> Result<(), String> {
         if a["public"].as_bool() == Some(true) {
             println!("  ПУБЛИЧНЫЙ: пользоваться может любой");
         } else {
-            println!("  закрытый: ключей {} (действуют {}), запросов {} — yggproxy access", a["keys"], a["active"], a["requests"]);
+            println!("  закрытый: ключей {} (действуют {}), запросов {}{} — yggproxy access", a["keys"], a["active"], a["requests"],
+                if a["password"].as_bool() == Some(true) { ", вход по паролю включён" } else { "" });
         }
         let l = &sv["limits"];
         println!(
@@ -354,6 +358,12 @@ fn access(args: &[String]) -> Result<(), String> {
         Some("renew") => json!({"cmd": "access", "op": "renew", "id": a(2).ok_or("ID")?, "days": days(a(3))?}),
         Some("unbind") => json!({"cmd": "access", "op": "unbind", "id": a(2).ok_or("ID")?}),
         Some("revoke") => json!({"cmd": "access", "op": "revoke", "id": a(2).ok_or("ID")?}),
+        Some("password") => match a(2) {
+            None | Some("show") => json!({"cmd": "access", "op": "list"}),
+            Some("on") => json!({"cmd": "access", "op": "password", "on": true, "days": days(a(3).or(Some("30")))?}),
+            Some("off") => json!({"cmd": "access", "op": "password", "on": false}),
+            _ => return Err("yggproxy access password [on [ДНЕЙ]|off]".into()),
+        },
         Some("public") => match a(2) {
             Some("off") => json!({"cmd": "access", "op": "public", "on": false}),
             Some("on") => {
@@ -423,6 +433,10 @@ fn print_access(r: &Value, numbered: bool) -> Vec<AccessItem> {
     };
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     println!("Сервер: {}", if r["public"].as_bool() == Some(true) { "ПУБЛИЧНЫЙ — пользоваться может любой" } else { "закрытый — только по ключам" });
+    match r["password"]["secret"].as_str() {
+        Some(p) => println!("Пароль доступа: {p}  (устройство, введшее его, получает ключ на {} дн.; уже получили: {})", r["password"]["days"], r["password"]["used"]),
+        None => println!("Пароль доступа: выключен — yggproxy access password on"),
+    }
     let keys = r["keys"].as_array().cloned().unwrap_or_default();
     println!("Ключи ({}):", keys.len());
     let left = |k: &Value| {
@@ -509,11 +523,27 @@ fn access_menu() -> Result<(), String> {
         let r = api::request(json!({"cmd": "access", "op": "list"}))?;
         println!();
         let items = print_access(&r, true);
-        println!("\nНомер — выбрать · н — новый ключ · Enter — выход");
+        println!("\nНомер — выбрать · н — новый ключ · п — пароль доступа · Enter — выход");
         let Some(c) = ask("> ") else { return Ok(()) };
         let c = c.to_lowercase();
         let req = match c.as_str() {
             "" | "q" | "в" | "выход" => return Ok(()),
+            "п" | "p" => {
+                let on = r["password"]["secret"].is_string();
+                if on {
+                    println!("1. Сменить пароль   2. Выключить пароль   Enter — назад");
+                } else {
+                    println!("Пароль даёт устройству свой ключ сразу, без одобрения владельца. 1. Включить   Enter — назад");
+                }
+                match ask("> ").as_deref() {
+                    Some("1") => {
+                        let Some(days) = ask_days(30) else { continue };
+                        json!({"cmd": "access", "op": "password", "on": true, "days": days})
+                    }
+                    Some("2") if on && yes("Выключить пароль? Выданные по нему ключи останутся. (да/нет): ") => json!({"cmd": "access", "op": "password", "on": false}),
+                    _ => continue,
+                }
+            }
             "н" | "n" => {
                 let Some(name) = ask("Имя ключа (кому): ") else { return Ok(()) };
                 let Some(days) = ask_days(30) else { continue };
@@ -871,7 +901,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "connect" => {
-            let key = a(2).map(|k| crate::access::norm_secret(k)).or_else(|| a(1).and_then(|l| config::link_key(l)));
+            let key = a(2).map(|k| crate::access::typed_secret(k)).or_else(|| a(1).and_then(|l| config::link_key(l)));
             let addr = match a(1) {
                 Some(s) => config::parse_server(s).ok_or("нужен адрес сервера 200:… или ссылка yggproxy://c?a=…")?,
                 None => {

@@ -6,7 +6,10 @@
 //!   first device that uses it binds it to its own address — one key per device;
 //! - a device without a key can send a request; the owner approves it (a key already bound to
 //!   that address) or deletes it;
-//! - the owner may make the exit public (anyone may use it) after accepting the risk.
+//! - the owner may make the exit public (anyone may use it) after accepting the risk;
+//! - the owner may turn on a password (8 random characters, shown to the owner): a device that
+//!   sends it in the key field gets a key of its own at once, bound to its address ([Password]).
+//!   Guessing is limited ([Limiter]).
 //!
 //! On the wire (SOCKS5 port of the exit): an address with access gets method 0 (no auth); any
 //! other client must pick method 2 (RFC 1929 user/password): user = device name, password = the
@@ -76,11 +79,27 @@ pub struct Denied {
     pub time: u64,
 }
 
+/// A password the owner hands out instead of one key per device. A device that sends it (in the
+/// key field, as typed: case and symbols count) gets a key bound to its address, valid `days`.
+/// Kept as text like the keys: the owner can show it again.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Password {
+    pub secret: String,
+    /// Validity in days (1–365) of the keys it issues.
+    pub days: u32,
+    pub created: u64,
+    /// Devices that got a key with it.
+    pub used: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
 pub struct Access {
     /// Anyone may use the exit.
     pub public: bool,
+    /// Password enrollment is on (None: off).
+    pub password: Option<Password>,
     /// When the owner accepted the risk of a public exit (0: never).
     pub public_accepted: u64,
     pub keys: Vec<Key>,
@@ -159,6 +178,35 @@ pub fn new_secret() -> String {
     (0..20).map(|i| B32[((bits >> (i * 5)) & 31) as usize] as char).collect()
 }
 
+/// Uniform random number below `n` (rejection sampling, no modulo bias).
+fn rand_below(n: usize) -> usize {
+    debug_assert!(n > 0 && n <= 256);
+    let lim = 256 - 256 % n;
+    loop {
+        let b = random_bytes::<1>()[0] as usize;
+        if b < lim {
+            return b % n;
+        }
+    }
+}
+
+pub const PASSWORD_LEN: usize = 8;
+
+/// A password for [Password]: 8 characters with a lower-case letter, an upper-case letter, a digit
+/// and a symbol (look-alikes `0 O 1 l I` left out so it can be read out and typed by hand).
+pub fn new_password() -> String {
+    const SETS: [&[u8]; 4] = [b"abcdefghijkmnpqrstuvwxyz", b"ABCDEFGHJKLMNPQRSTUVWXYZ", b"23456789", b"!@#$%&*?+=_-"];
+    let all: Vec<u8> = SETS.concat();
+    let mut p: Vec<u8> = SETS.iter().map(|s| s[rand_below(s.len())]).collect();
+    while p.len() < PASSWORD_LEN {
+        p.push(all[rand_below(all.len())]);
+    }
+    for i in (1..p.len()).rev() {
+        p.swap(i, rand_below(i + 1));
+    }
+    String::from_utf8(p).unwrap()
+}
+
 /// The user field: `device` or `device \x1f message`.
 pub fn split_user(user: &str) -> (String, String) {
     let (d, m) = user.split_once('\x1f').unwrap_or((user, ""));
@@ -173,6 +221,13 @@ pub fn clean_message(s: &str) -> String {
 /// Keys are typed by hand: case, spaces and dashes don't matter.
 pub fn norm_secret(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// What a device sends in the key field: as typed, without spaces (a password has none). The exit normalises keys itself
+/// (case, spaces and dashes don't matter) but compares the password exactly, so a client must
+/// not strip its symbols or capitals.
+pub fn typed_secret(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() && !c.is_whitespace()).take(100).collect()
 }
 
 fn eq_ct(a: &str, b: &str) -> bool {
@@ -250,6 +305,19 @@ impl Access {
         }
         let (device, message) = split_user(user);
         let device = device.as_str();
+        // The password is compared as typed (it has capitals and symbols; keys are normalised).
+        if let Some(p) = self.password.as_ref().filter(|p| !secret.trim().is_empty() && eq_ct(&p.secret, secret.trim())) {
+            let days = p.days;
+            let name = if device.is_empty() { "password" } else { device };
+            let id = self.create(name, days, Some(addr), t).id;
+            if let Some(k) = self.keys.iter_mut().find(|k| k.id == id) {
+                k.device = clean_name(device);
+            }
+            if let Some(p) = self.password.as_mut() {
+                p.used = p.used.saturating_add(1);
+            }
+            return (Auth::Ok, true);
+        }
         let secret = norm_secret(secret);
         if secret.is_empty() {
             // Denied: told so, and nothing new is recorded (no flood of requests).
@@ -384,6 +452,57 @@ impl Access {
     }
 }
 
+impl Access {
+    /// Turn the password on (or change it): returns the new password. Keys already issued with
+    /// the old one stay valid (the owner may revoke them).
+    pub fn set_password(&mut self, days: u32, t: u64) -> String {
+        let secret = new_password();
+        self.password = Some(Password { secret: secret.clone(), days: days.clamp(1, MAX_DAYS), created: t, used: 0 });
+        secret
+    }
+
+    pub fn clear_password(&mut self) -> bool {
+        self.password.take().is_some()
+    }
+}
+
+/// Limits password guessing (in memory, one per exit process). A password has ~46 bits, so only
+/// a few *different* wrong secrets are allowed: per address [Limiter::PER_ADDR], and in total
+/// [Limiter::TOTAL] per [Limiter::WINDOW] (addresses are cheap to make). The same wrong secret
+/// again (a device with a stale saved key) is answered without counting.
+#[derive(Default, Debug)]
+pub struct Limiter {
+    /// (time, address, secret) of every counted wrong secret.
+    fails: Vec<(u64, String, String)>,
+}
+
+impl Limiter {
+    pub const PER_ADDR: usize = 5;
+    pub const TOTAL: usize = 30;
+    pub const WINDOW: u64 = 900;
+
+    fn purge(&mut self, t: u64) {
+        self.fails.retain(|(x, _, _)| t < x + Self::WINDOW);
+    }
+
+    /// May this address try this secret now (and has it not failed already)?
+    pub fn allow(&mut self, addr: &str, secret: &str, t: u64) -> bool {
+        self.purge(t);
+        if self.fails.iter().any(|(_, a, s)| a == addr && s == secret) {
+            return false;
+        }
+        self.fails.len() < Self::TOTAL && self.fails.iter().filter(|(_, a, _)| a == addr).count() < Self::PER_ADDR
+    }
+
+    /// A wrong secret was tried.
+    pub fn fail(&mut self, addr: &str, secret: &str, t: u64) {
+        self.purge(t);
+        if !self.fails.iter().any(|(_, a, s)| a == addr && s == secret) {
+            self.fails.push((t, addr.to_string(), secret.to_string()));
+        }
+    }
+}
+
 /// What the owner is told before making the exit public (also shown by the apps).
 pub const PUBLIC_RISK_RU: &str = "Публичный сервер может использовать любой, кто найдёт его через трекер.\n\
 • Весь их трафик выходит в интернет с вашего IP-адреса: за нарушения закона, спам, взломы, \
@@ -449,6 +568,76 @@ mod tests {
     }
 
     #[test]
+    fn password_gives_a_key() {
+        let mut a = Access::default();
+        let pw = a.set_password(14, 100);
+        assert_eq!(pw.chars().count(), PASSWORD_LEN);
+        assert!(pw.chars().any(|c| c.is_ascii_lowercase()) && pw.chars().any(|c| c.is_ascii_uppercase())
+            && pw.chars().any(|c| c.is_ascii_digit()) && pw.chars().any(|c| !c.is_ascii_alphanumeric()));
+        // Wrong, and the password with its case changed: no access, nothing recorded.
+        assert_eq!(a.check(A, "Pixel", "wrongpass", true, 101), (Auth::BadKey, false));
+        assert_eq!(a.check(A, "Pixel", &pw.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), ""), true, 101).0, Auth::BadKey);
+        assert!(a.keys.is_empty() && a.requests.is_empty());
+        // Right (also with spaces around): a key bound to the device, valid 14 days.
+        assert_eq!(a.check(A, "Pixel", &format!(" {pw} "), true, 102), (Auth::Ok, true));
+        assert!(a.granted(A, 103) && !a.granted(B, 103));
+        assert_eq!(a.keys.len(), 1);
+        let k = &a.keys[0];
+        assert_eq!((k.addr.as_deref(), k.days, k.name.as_str(), k.device.as_str(), k.expires), (Some(A), 14, "Pixel", "Pixel", 102 + 14 * 86400));
+        assert_eq!(a.password.as_ref().unwrap().used, 1);
+        // Already granted: nothing changes. After expiry the same password renews (one key per device).
+        assert_eq!(a.check(A, "Pixel", &pw, true, 103), (Auth::Ok, false));
+        assert_eq!(a.check(A, "Pixel", &pw, true, 102 + 15 * 86400), (Auth::Ok, true));
+        assert_eq!(a.keys.len(), 1);
+        // A pending request and a denial are cleared by it.
+        a.check(B, "laptop", "", true, 200);
+        assert_eq!(a.check(B, "laptop", &pw, true, 201), (Auth::Ok, true));
+        assert!(a.requests.is_empty() && a.keys.len() == 2);
+        // A new password: the old one no longer works; issued keys stay.
+        let pw2 = a.set_password(30, 300);
+        assert_ne!(pw, pw2);
+        assert_eq!(a.check("200:3333::3", "x", &pw, true, 301), (Auth::BadKey, false));
+        assert_eq!(a.keys.len(), 2);
+        // Off: the old password is just a wrong key.
+        assert!(a.clear_password() && !a.clear_password());
+        assert_eq!(a.check("200:3333::3", "x", &pw2, true, 302), (Auth::BadKey, false));
+    }
+
+    #[test]
+    fn passwords_look_right() {
+        for _ in 0..500 {
+            let p = new_password();
+            assert_eq!(p.len(), PASSWORD_LEN);
+            assert!(p.bytes().any(|c| c.is_ascii_lowercase()) && p.bytes().any(|c| c.is_ascii_uppercase())
+                && p.bytes().any(|c| c.is_ascii_digit()) && p.bytes().any(|c| !c.is_ascii_alphanumeric()), "{p}");
+            assert!(!p.contains(['0', 'O', '1', 'l', 'I', '\x1f']), "{p}");
+        }
+        assert_ne!(new_password(), new_password());
+    }
+
+    #[test]
+    fn guessing_is_limited() {
+        let mut l = Limiter::default();
+        for i in 0..Limiter::PER_ADDR {
+            assert!(l.allow(A, &format!("guess{i}"), 10));
+            l.fail(A, &format!("guess{i}"), 10);
+        }
+        assert!(!l.allow(A, "guess-new", 11), "per address");
+        assert!(!l.allow(A, "guess0", 11), "the same wrong secret is not counted again");
+        assert!(l.allow(B, "x", 11));
+        // Total: many addresses, a few guesses each.
+        let mut l = Limiter::default();
+        for i in 0..Limiter::TOTAL {
+            let a = format!("200::{:x}", i + 1);
+            assert!(l.allow(&a, "g", 20));
+            l.fail(&a, "g", 20);
+        }
+        assert!(!l.allow("200:ffff::1", "g2", 21), "total");
+        // The window passes.
+        assert!(l.allow("200:ffff::1", "g2", 20 + Limiter::WINDOW));
+    }
+
+    #[test]
     fn requests_are_capped() {
         let mut a = Access::default();
         for i in 0..(MAX_REQUESTS + 5) {
@@ -462,6 +651,7 @@ mod tests {
         assert_eq!(norm_addr("[0200:0000::1]").as_deref(), Some("200::1"));
         assert_eq!(norm_addr("fd00::1"), None);
         assert_eq!(norm_secret(" AbCd-ef 12 "), "abcdef12");
+        assert_eq!(typed_secret(" Ab Cd-9! "), "AbCd-9!");
         assert_ne!(new_secret(), new_secret());
     }
 }
