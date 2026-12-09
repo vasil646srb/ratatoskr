@@ -42,6 +42,9 @@ jobs:
     needs: prepare
     steps:
       - uses: actions/checkout@v4
+      # Before the cache: the action would create the directory itself and the clone would fail.
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" lite
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -49,7 +52,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Android SDK
+      - name: Android SDK and the NDK
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | tail -1)"
@@ -57,9 +60,10 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses > /dev/null
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "platform-tools"
-      - uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: 27.2.12479018
+          "$SDKMANAGER" "ndk;27.2.12479018"
+          NDK="$SDK/ndk/27.2.12479018"
+          [ -d "$NDK" ] || NDK="$(ls -d "$SDK"/ndk/* | tail -1)"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
@@ -70,12 +74,10 @@ jobs:
           workspaces: |
             . -> target
             ygghelper -> target
-            yggdrasil-lite -> target
+            lite -> target
           key: android
-      - name: yggdrasil-lite (tcp_node)
-        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
       - name: the native libraries
-        run: TCP_NODE_SRC=yggdrasil-lite ./build-native.sh
+        run: TCP_NODE_SRC=lite ./build-native.sh
       # The same key the published APK is signed with: the app installs over the old one.
       - name: the signing key
         run: |
@@ -104,9 +106,15 @@ jobs:
     needs: prepare
     steps:
       - uses: actions/checkout@v4
-      - uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: 27.2.12479018
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" lite
+      - name: the NDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | tail -1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -116,12 +124,10 @@ jobs:
         with:
           workspaces: |
             . -> target
-            yggdrasil-lite -> target
+            lite -> target
           key: termux
       - name: the native libraries (arm64)
-        run: |
-          git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
-          ABIS=arm64-v8a TCP_NODE_SRC=yggdrasil-lite ./build-native.sh
+        run: ABIS=arm64-v8a TCP_NODE_SRC=lite ./build-native.sh
       - name: yggproxy for Termux
         run: |
           cd desktop
@@ -143,6 +149,12 @@ jobs:
     needs: prepare
     steps:
       - uses: actions/checkout@v4
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" lite
+      - name: the compiler for the static build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl
@@ -151,18 +163,12 @@ jobs:
           workspaces: |
             . -> target
             ygghelper -> target
-            yggdrasil-lite -> target
+            lite -> target
           key: linux
-      - name: the compiler for the static build
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-      - name: yggdrasil-lite (tcp_node)
-        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
       - name: tcp_node and ygghelper for Linux
         run: |
-          (cd yggdrasil-lite && cargo build --release --bin tcp_node --features upstream-tls,html)
-          (cd yggdrasil-lite && cargo build --release --target x86_64-unknown-linux-musl --bin tcp_node --features upstream-tls,html)
+          (cd lite && cargo build --release --bin tcp_node --features upstream-tls,html)
+          (cd lite && cargo build --release --target x86_64-unknown-linux-musl --bin tcp_node --features upstream-tls,html)
           (cd ygghelper && cargo build --release)
           (cd ygghelper && cargo build --release --target x86_64-unknown-linux-musl)
       - name: yggproxy with the window
@@ -172,7 +178,7 @@ jobs:
           mkdir -p ../dist
           cp target/release/yggproxy ../dist/yggproxy-desktop-linux-x86_64
         env:
-          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/release/tcp_node
+          TCP_NODE_BIN: ${{ github.workspace }}/lite/target/release/tcp_node
           YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/release/ygghelper
       - name: yggproxy for servers (static)
         run: |
@@ -180,7 +186,7 @@ jobs:
           cargo build --release --no-default-features --target x86_64-unknown-linux-musl
           cp target/x86_64-unknown-linux-musl/release/yggproxy ../dist/yggproxy-server-linux-x86_64
         env:
-          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/x86_64-unknown-linux-musl/release/tcp_node
+          TCP_NODE_BIN: ${{ github.workspace }}/lite/target/x86_64-unknown-linux-musl/release/tcp_node
           YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/x86_64-unknown-linux-musl/release/ygghelper
       - uses: actions/upload-artifact@v4
         with:
@@ -194,16 +200,8 @@ jobs:
     needs: prepare
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            ygghelper -> target
-            yggdrasil-lite -> target
-          key: windows
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" lite
       - name: the compiler for Windows
         run: |
           sudo apt-get update
@@ -213,11 +211,19 @@ jobs:
           curl -sL -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           unzip -q wintun.zip -d wintun
           cp wintun/wintun/bin/amd64/wintun.dll wintun.dll
-      - name: yggdrasil-lite (tcp_node)
-        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ygghelper -> target
+            lite -> target
+          key: windows
       - name: tcp_node and ygghelper for Windows
         run: |
-          (cd yggdrasil-lite && cargo build --release --target x86_64-pc-windows-gnu --bin tcp_node --features upstream-tls,html)
+          (cd lite && cargo build --release --target x86_64-pc-windows-gnu --bin tcp_node --features upstream-tls,html)
           (cd ygghelper && cargo build --release --target x86_64-pc-windows-gnu)
       - name: yggproxy for Windows
         run: |
@@ -226,7 +232,7 @@ jobs:
           mkdir -p ../dist
           cp target/x86_64-pc-windows-gnu/release/yggproxy.exe ../dist/yggproxy-windows-x86_64.exe
         env:
-          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/x86_64-pc-windows-gnu/release/tcp_node.exe
+          TCP_NODE_BIN: ${{ github.workspace }}/lite/target/x86_64-pc-windows-gnu/release/tcp_node.exe
           YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/x86_64-pc-windows-gnu/release/ygghelper.exe
           WINTUN_DLL: ${{ github.workspace }}/wintun.dll
       - uses: actions/upload-artifact@v4
