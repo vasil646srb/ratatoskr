@@ -240,8 +240,27 @@ gradle assembleRelease                              # signing: KEYSTORE_FILE, KE
 (cd ~/yggdrasil-lite && cargo build --release --bin tcp_node --features upstream-tls,html)
 (cd ygghelper && cargo build --release)
 (cd desktop && cargo build --release)                                                   # with the window
-(cd desktop && cargo build --release --no-default-features --target-dir target/server)  # for servers
+(cd desktop && cargo build --release --no-default-features --target x86_64-unknown-linux-musl)  # for servers (static)
 ```
+
+## Releases
+
+The build and the release run on the GitHub servers: `.github/workflows/ci.yml` checks the
+build on every push (the APK and `cargo check`), `.github/workflows/release.yml` builds
+everything on a tag `v*` and publishes the release: the APK, the tracker for Termux,
+`yggproxy` for Linux (with the window and the static one for servers) and for Windows, plus
+`SHA256SUMS`.
+
+To publish a release:
+
+1. Bump the version in `desktop/Cargo.toml` and write the notes in
+   `.github/release-notes/vX.Y.Z.md` — the app shows them when it offers the update.
+2. Commit and push to `main`.
+3. Create the tag and push it: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+The APK is signed with the key from the repository secrets (`KEYSTORE_BASE64`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) — the same one the past releases use, so
+the app installs over the old one.
 
 ## Layout
 

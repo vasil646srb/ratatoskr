@@ -21,11 +21,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - uses: android-actions/setup-android@v3
-      - name: SDK packages
+      - name: Android SDK
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | tail -1)"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "platform-tools"
       - name: the APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -46,8 +49,8 @@ jobs:
       - name: yggproxy
         run: |
           # The build script wants the binaries it embeds; for a type check any file will do.
-          touch tcp_node ygghelper
+          touch /tmp/tcp_node /tmp/ygghelper
           cargo check --manifest-path desktop/Cargo.toml
         env:
-          TCP_NODE_BIN: ${{ github.workspace }}/tcp_node
-          YGGHELPER_BIN: ${{ github.workspace }}/ygghelper
+          TCP_NODE_BIN: /tmp/tcp_node
+          YGGHELPER_BIN: /tmp/ygghelper

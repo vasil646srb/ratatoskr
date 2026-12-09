@@ -246,8 +246,26 @@ gradle assembleRelease                              # подпись: KEYSTORE_F
 (cd ~/yggdrasil-lite && cargo build --release --bin tcp_node --features upstream-tls,html)
 (cd ygghelper && cargo build --release)
 (cd desktop && cargo build --release)                                                   # с окном
-(cd desktop && cargo build --release --no-default-features --target-dir target/server)  # для серверов
+(cd desktop && cargo build --release --no-default-features --target x86_64-unknown-linux-musl)  # для серверов (статичный)
 ```
+
+## Релизы
+
+Сборка и выпуск идут на серверах GitHub: `.github/workflows/ci.yml` проверяет сборку при
+каждом пуше (APK и `cargo check`), `.github/workflows/release.yml` по тегу `v*` собирает всё
+и публикует релиз: APK, трекер для Termux, `yggproxy` для Linux (с окном и статичный для
+серверов) и для Windows, плюс `SHA256SUMS`.
+
+Чтобы выпустить релиз:
+
+1. Поправить версию в `desktop/Cargo.toml` и написать заметки в
+   `.github/release-notes/vX.Y.Z.md` — их показывает приложение при обновлении.
+2. Закоммитить и отправить в `main`.
+3. Создать тег и отправить его: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+APK подписывается ключом из секретов репозитория (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
+`KEY_ALIAS`, `KEY_PASSWORD`) — тем же, что и прошлые выпуски, поэтому приложение ставится
+поверх старого.
 
 ## Структура
 
