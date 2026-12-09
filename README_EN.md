@@ -72,7 +72,9 @@ apps → VPN (TUN) → tun2proxy ─SOCKS5→ tcp_node ══ Yggdrasil ══ t
    "Сканировать QR сервера" (or type the address and key). Connecting to a tracker's server without
    a key sends its owner an access request.
 
-Network, tracker settings and logs are on the "Настройки" tab.
+In simple mode the bottom row has "Серверы и ключи" (all known servers with access) and "Настройки"
+(split tunneling — the apps that bypass the VPN, the language, the node in the background — and a way
+into the full app). Network, tracker settings and logs are on the "Настройки" tab of the full app.
 
 ### Linux
 

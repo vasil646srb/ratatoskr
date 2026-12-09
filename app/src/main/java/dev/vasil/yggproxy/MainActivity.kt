@@ -336,7 +336,6 @@ class MainActivity : Activity() {
         serversBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }.also { addView(it) }
         tvRoot = mono(tr("Корень сети: …")).also { addView(it) }
         btnVpn = bigButton("") { toggleVpn() }.also { addView(it) }
-        btnApps = smallButton(tr("Приложения без VPN")) { pickApps() }.also { addView(it) }
         addView(smallButton(tr("Чат с сервером")) { Ygg.serverFromText(prefs.server)?.let { openClientChat(it) } ?: toast(tr("Сервер не выбран")) })
         tvClientState = mono("").also { addView(it) }
     }
@@ -469,6 +468,10 @@ class MainActivity : Activity() {
         addView(note(tr("CKR: весь IP-трафик (UDP, игры, звонки, ping) идёт к серверу выхода пакетами по его ключу Yggdrasil, как в Yggdrasil-ng. Без CKR — прокси. Имена ALFIS в режиме CKR не работают, адреса Yggdrasil — работают.")))
         etCkrAddress = edit(tr("адрес в туннеле CKR (10.99.0.2)"), prefs.ckrAddress).also { addView(it) }
         etCkrDns = edit(tr("DNS через туннель CKR (1.1.1.1)"), prefs.ckrDns).also { addView(it) }
+        // Split tunneling is a setting of the VPN, not of the client screen: it lives here and in
+        // the settings of the simple screen (the same list for both).
+        btnApps = smallButton(tr("Приложения без VPN")) { Apps.pick(this@MainActivity) { n -> btnApps.text = tr("Приложения без VPN (%1\$s)", n) } }.also { addView(it) }
+        addView(note(tr("Приложения, которые обходят VPN: их трафик идёт с вашего обычного адреса.")))
         addView(h1(tr("Узел Yggdrasil")))
         cbKeepNode = check(tr("Работать в фоне: пинговать серверы и корень, когда приложение свёрнуто"), prefs.keepNode).also { addView(it) }
         addView(note(tr("Без VPN и сервера узел работает в фоне с уведомлением. Выключите, чтобы экономить батарею: тогда он работает только при открытом приложении.")))
@@ -860,33 +863,6 @@ class MainActivity : Activity() {
             else -> tr("%1\$s мс (сред. %2\$s мс)", root.optLong("rtt_ms"), root.optLong("avg_ms"))
         }
         btnApps.text = tr("Приложения без VPN (%1\$s)", prefs.excludedAppList().size)
-    }
-
-    /** Multi-choice list of installed apps whose traffic bypasses the VPN. */
-    private fun pickApps() {
-        toast(tr("Загружаю список приложений…"))
-        bg.execute {
-            val pm = packageManager
-            val excluded = prefs.excludedAppList().toSet()
-            val apps = pm.getInstalledApplications(0)
-                .filter { it.packageName != packageName && (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 || pm.getLaunchIntentForPackage(it.packageName) != null) }
-                .map { it.packageName to (pm.getApplicationLabel(it).toString()) }
-                .sortedWith(compareBy({ it.first !in excluded }, { it.second.lowercase() }))
-            ui.post {
-                val checked = BooleanArray(apps.size) { apps[it].first in excluded }
-                AlertDialog.Builder(this)
-                    .setTitle(tr("Не пускать в VPN"))
-                    .setMultiChoiceItems(apps.map { "${it.second}\n${it.first}" }.toTypedArray(), checked) { _, w, on -> checked[w] = on }
-                    .setPositiveButton(tr("Сохранить")) { _, _ ->
-                        prefs.excludedApps = apps.filterIndexed { i, _ -> checked[i] }.joinToString(",") { it.first }
-                        if (prefs.vpnEnabled) YggService.send(this, YggService.ACTION_RECONCILE)
-                        serversSig = null; refreshNow()
-                        toast(tr("Сохранено: %1\$s", prefs.excludedAppList().size))
-                    }
-                    .setNegativeButton(tr("Отмена"), null)
-                    .show()
-            }
-        }
     }
 
     private fun exportLogs() {

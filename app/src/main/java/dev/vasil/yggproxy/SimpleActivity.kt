@@ -10,9 +10,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -51,48 +54,58 @@ class SimpleActivity : Activity() {
             openAdvanced()
             return
         }
+        // The screen between the system bars; the bars themselves keep the app's colour.
         val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ACCENT)
+        }
+        val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F4F6F4"))
             setPadding(dp(20), dp(12), dp(20), dp(12))
         }
+        root.addView(screen, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         // Top bar: the name and the way into the full app.
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         top.addView(TextView(this).apply {
             text = "Ratatoskr"; textSize = 26f; setTypeface(typeface, Typeface.BOLD); setTextColor(ACCENT)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        root.addView(top)
-        root.addView(TextView(this).apply {
+        top.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = tr("Эксперт ›"); isAllCaps = false; textSize = 15f; setTextColor(ACCENT)
+            setOnClickListener {
+                prefs.advancedMode = true
+                openAdvanced()
+            }
+        })
+        screen.addView(top)
+        screen.addView(TextView(this).apply {
             text = tr("Интернет через Yggdrasil"); textSize = 14f; setTextColor(Color.DKGRAY); setPadding(0, 0, 0, dp(16))
         })
         tvState = TextView(this).apply { textSize = 17f; setTextColor(Color.BLACK); setPadding(0, 0, 0, dp(12)) }
-        root.addView(tvState)
+        screen.addView(tvState)
         btn = Button(this).apply {
             isAllCaps = false; textSize = 20f; setTextColor(Color.WHITE)
             setBackgroundColor(ACCENT)
             setOnClickListener { onButton() }
         }
-        root.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, dp(64)))
-        root.addView(buildDash())
+        screen.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, dp(64)))
+        screen.addView(buildDash())
         stepsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(16), 0, dp(16)) }
         scroll = ScrollView(this).apply { addView(stepsBox) }
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        // Below: the servers and keys, and the way into the full app.
+        screen.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        // Below: the servers and keys, and the settings.
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         bottom.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
             text = tr("Серверы и ключи"); isAllCaps = false; textSize = 15f; setTextColor(ACCENT)
             setOnClickListener { serversScreen() }
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         bottom.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
-            text = tr("Эксперт ›"); isAllCaps = false; textSize = 15f; setTextColor(ACCENT)
-            setOnClickListener {
-                prefs.advancedMode = true
-                openAdvanced()
-            }
+            text = tr("Настройки"); isAllCaps = false; textSize = 15f; setTextColor(ACCENT)
+            setOnClickListener { settingsScreen() }
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        root.addView(bottom)
+        screen.addView(bottom)
         setContentView(root)
-        if (Build.VERSION.SDK_INT >= 21) window.statusBarColor = ACCENT
+        fitSystemBars(root)
         render()
         // Android 13+: without this the owner's answer to a request (and chat messages) would
         // arrive silently — the simple mode never asked before.
@@ -108,12 +121,100 @@ class SimpleActivity : Activity() {
         intent.getStringExtra(YggService.EXTRA_CHAT)?.let { openChat(it) }
     }
 
+    /**
+     * Edge-to-edge (forced on Android 15+): the buttons at the bottom must not fall under the
+     * system navigation bar, and the name at the top — under the status bar. The root is padded
+     * by the bars, so the buttons stand clear of them; the app's colour shows behind them.
+     */
+    private fun fitSystemBars(root: View) {
+        if (Build.VERSION.SDK_INT < 30) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = ACCENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = ACCENT
+            return
+        }
+        window.setDecorFitsSystemWindows(false)
+        window.isNavigationBarContrastEnforced = false // no light scrim over the app's colour
+        root.setOnApplyWindowInsetsListener { v, ins ->
+            val bars = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = ins.getInsets(WindowInsets.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            WindowInsets.CONSUMED
+        }
+    }
+
     /** Chat with [server]'s owner (any server we have access to or asked for it). */
     private fun openChat(server: String) {
         Chat.open(this, tr("Чат: %1\$s", prefs.label(server)),
             tr("Напишите владельцу сервера — ответ придёт сюда и уведомлением."), mineIsOwner = false,
             load = { Chat.sync(server, it) }, send = { Chat.send(server, it) },
             seen = { prefs.setChatSeen(server, it); prefs.setChatNotified(server, maxOf(it, prefs.chatNotified(server))) })
+    }
+
+    /**
+     * The settings of the simple screen: the usual ones (which apps go around the VPN, the
+     * language, the node in the background) and a way into the full app, where the rest of them
+     * is. Split tunneling lives here, not in the full app only (issue #3).
+     */
+    private fun settingsScreen() {
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(8)) }
+        fun head(t: String) = list.addView(TextView(this).apply {
+            text = t; textSize = 13f; setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(2))
+        })
+        fun item(t: String, f: () -> Unit) = list.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = t; isAllCaps = false; textSize = 15f; setTextColor(ACCENT); gravity = Gravity.START
+            setOnClickListener { f() }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        head(tr("Простые настройки"))
+        // Split tunneling: the same list as in the full app.
+        val appsBtn = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = tr("Приложения без VPN (%1\$s)", prefs.excludedAppList().size)
+            isAllCaps = false; textSize = 15f; setTextColor(ACCENT); gravity = Gravity.START
+        }
+        list.addView(appsBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        appsBtn.setOnClickListener { Apps.pick(this) { n -> appsBtn.text = tr("Приложения без VPN (%1\$s)", n) } }
+        list.addView(TextView(this).apply {
+            text = tr("Приложения, которые обходят VPN: их трафик идёт с вашего обычного адреса.")
+            textSize = 13f; setTextColor(Color.DKGRAY); setPadding(0, 0, 0, dp(6))
+        })
+        // Language: the same choice as in the full app.
+        list.addView(TextView(this).apply {
+            text = "Язык / Language"; textSize = 13f; setTextColor(Color.GRAY); setPadding(0, dp(10), 0, 0)
+        })
+        list.addView(android.widget.RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            listOf("system" to tr("Системный"), "ru" to "Русский", "en" to "English").forEachIndexed { i, (code, name) ->
+                addView(android.widget.RadioButton(this@SimpleActivity).apply {
+                    id = 9200 + i; text = name; isChecked = prefs.language == code
+                    setOnClickListener {
+                        if (prefs.language == code) return@setOnClickListener
+                        prefs.language = code
+                        I18n.apply(code)
+                        recreate()
+                    }
+                })
+            }
+        })
+        list.addView(CheckBox(this).apply {
+            text = tr("Работать в фоне: пинговать серверы и корень, когда приложение свёрнуто")
+            isChecked = prefs.keepNode; textSize = 14f
+            setOnCheckedChangeListener { _, on ->
+                prefs.keepNode = on
+                if (State.serviceRunning) YggService.send(this@SimpleActivity, YggService.ACTION_RECONCILE)
+            }
+        })
+        head(tr("Экспертные настройки"))
+        item(tr("Полное приложение (Эксперт) ›")) {
+            prefs.advancedMode = true
+            openAdvanced()
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Настройки"))
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton(tr("Закрыть"), null)
+            .show()
     }
 
     /**
