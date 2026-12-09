@@ -1,0 +1,53 @@
+name: Build
+
+# A quick check on every push: the app compiles and the Rust parts are type-checked.
+# The full build with all the binaries and the release is release.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  app:
+    name: The app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - uses: android-actions/setup-android@v3
+      - name: SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+      - name: the APK
+        run: gradle --no-daemon :app:assembleDebug
+
+  rust:
+    name: The Rust parts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ygghelper -> target
+          key: check
+      - name: ygghelper
+        run: cargo check --manifest-path ygghelper/Cargo.toml
+      - name: yggproxy
+        run: |
+          # The build script wants the binaries it embeds; for a type check any file will do.
+          touch tcp_node ygghelper
+          cargo check --manifest-path desktop/Cargo.toml
+        env:
+          TCP_NODE_BIN: ${{ github.workspace }}/tcp_node
+          YGGHELPER_BIN: ${{ github.workspace }}/ygghelper

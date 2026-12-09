@@ -1,0 +1,261 @@
+name: Release
+
+# Everything for a release, built on the GitHub servers and published as one release:
+# the Android app, the Termux tracker, the Linux binaries (with and without the window)
+# and the Windows one. The tag says the version: v0.1.28 -> the app's versionCode 28.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (e.g. v0.1.28)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  YGG_LITE_REPO: https://github.com/vasil646srb/yggdrasil-lite.git
+  YGG_LITE_BRANCH: ratatoskr
+  ANDROID_API: 26
+
+jobs:
+  # The version comes from the tag: v0.1.28 -> the app's versionCode 28.
+  prepare:
+    name: The version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      code: ${{ steps.version.outputs.code }}
+    steps:
+      - id: version
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "code=$(echo "${TAG#v}" | cut -d. -f2)" >> "$GITHUB_OUTPUT"
+
+  # The Android app: the native libraries for the three ABIs and the APK itself.
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - uses: android-actions/setup-android@v3
+      - name: SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+      - uses: nttld/setup-ndk@v3
+        with:
+          ndk-version: r27c
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ygghelper -> target
+            yggdrasil-lite -> target
+          key: android
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
+      - name: the native libraries
+        run: TCP_NODE_SRC=yggdrasil-lite ./build-native.sh
+      # The same key the published APK is signed with: the app installs over the old one.
+      - name: the signing key
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: the APK
+        env:
+          VERSION_CODE: ${{ needs.prepare.outputs.code }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
+      - name: the files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/ratatoskr-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist
+
+  # The tracker in Termux: the same program for Android, without the window.
+  termux:
+    name: Tracker for Termux
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nttld/setup-ndk@v3
+        with:
+          ndk-version: r27c
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            yggdrasil-lite -> target
+          key: termux
+      - name: the native libraries (arm64)
+        run: |
+          git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
+          ABIS=arm64-v8a TCP_NODE_SRC=yggdrasil-lite ./build-native.sh
+      - name: yggproxy for Termux
+        run: |
+          cd desktop
+          cargo ndk -t arm64-v8a -P "$ANDROID_API" build --release --no-default-features
+          mkdir -p ../dist
+          cp target/aarch64-linux-android/release/yggproxy ../dist/yggproxy-android-arm64
+        env:
+          TCP_NODE_BIN: ${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a/libtcp_node.so
+          YGGHELPER_BIN: ${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a/libygghelper.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: termux
+          path: dist
+
+  # Linux: the program with the window and the one for servers (static, any Linux).
+  linux:
+    name: Linux binaries
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ygghelper -> target
+            yggdrasil-lite -> target
+          key: linux
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
+      - name: tcp_node and ygghelper for Linux
+        run: |
+          (cd yggdrasil-lite && cargo build --release --bin tcp_node --features upstream-tls,html)
+          (cd yggdrasil-lite && cargo build --release --target x86_64-unknown-linux-musl --bin tcp_node --features upstream-tls,html)
+          (cd ygghelper && cargo build --release)
+          (cd ygghelper && cargo build --release --target x86_64-unknown-linux-musl)
+      - name: yggproxy with the window
+        run: |
+          cd desktop
+          cargo build --release
+          mkdir -p ../dist
+          cp target/release/yggproxy ../dist/yggproxy-desktop-linux-x86_64
+        env:
+          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/release/tcp_node
+          YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/release/ygghelper
+      - name: yggproxy for servers (static)
+        run: |
+          cd desktop
+          cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/yggproxy ../dist/yggproxy-server-linux-x86_64
+        env:
+          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/x86_64-unknown-linux-musl/release/tcp_node
+          YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/x86_64-unknown-linux-musl/release/ygghelper
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist
+
+  # Windows: the same program, cross-built.
+  windows:
+    name: Windows binary
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ygghelper -> target
+            yggdrasil-lite -> target
+          key: windows
+      - name: the compiler for Windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64
+      - name: wintun.dll
+        run: |
+          curl -sL -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          unzip -q wintun.zip -d wintun
+          cp wintun/wintun/bin/amd64/wintun.dll wintun.dll
+      - name: yggdrasil-lite (tcp_node)
+        run: git clone --depth 1 -b "$YGG_LITE_BRANCH" "$YGG_LITE_REPO" yggdrasil-lite
+      - name: tcp_node and ygghelper for Windows
+        run: |
+          (cd yggdrasil-lite && cargo build --release --target x86_64-pc-windows-gnu --bin tcp_node --features upstream-tls,html)
+          (cd ygghelper && cargo build --release --target x86_64-pc-windows-gnu)
+      - name: yggproxy for Windows
+        run: |
+          cd desktop
+          cargo build --release --target x86_64-pc-windows-gnu
+          mkdir -p ../dist
+          cp target/x86_64-pc-windows-gnu/release/yggproxy.exe ../dist/yggproxy-windows-x86_64.exe
+        env:
+          TCP_NODE_BIN: ${{ github.workspace }}/yggdrasil-lite/target/x86_64-pc-windows-gnu/release/tcp_node.exe
+          YGGHELPER_BIN: ${{ github.workspace }}/ygghelper/target/x86_64-pc-windows-gnu/release/ygghelper.exe
+          WINTUN_DLL: ${{ github.workspace }}/wintun.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist
+
+  # The release itself: the files, the checksums and the notes.
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: [prepare, android, termux, linux, windows]
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: the checksums
+        run: |
+          cd dist
+          ls | grep -v '^SHA256SUMS$' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - name: the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          test -f dist/ratatoskr-android.apk || { echo "no APK in the build"; exit 1; }
+          NOTES=".github/release-notes/$TAG.md"
+          [ -f "$NOTES" ] || { echo "no notes for $TAG ($NOTES)"; exit 1; }
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file "$NOTES"
+          fi
